@@ -1,0 +1,611 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[portuguese]{babel}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{adjustbox}
+
+\hypersetup{hidelinks}
+\graphicspath{{figures/}}
+
+% Formatacao dos excertos de codigo (Python)
+\lstset{
+    language=Python,
+    basicstyle=\ttfamily\scriptsize,
+    keywordstyle=\color{blue}\bfseries,
+    commentstyle=\color{green!50!black},
+    stringstyle=\color{purple},
+    numberstyle=\tiny\color{gray},
+    numbers=left,
+    stepnumber=1,
+    numbersep=5pt,
+    frame=single,
+    breaklines=true,
+    captionpos=b,
+    showstringspaces=false,
+    % caracteres acentuados no codigo (o listings nao aceita UTF-8 diretamente)
+    literate={á}{{\'a}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ã}{{\~a}}1 {é}{{\'e}}1 {ê}{{\^e}}1
+             {í}{{\'i}}1 {ó}{{\'o}}1 {ô}{{\^o}}1 {õ}{{\~o}}1 {ú}{{\'u}}1 {ç}{{\c{c}}}1
+             {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1 {Ç}{{\c{C}}}1 {Ã}{{\~A}}1
+             {ª}{{\textordfeminine}}1 {º}{{\textordmasculine}}1 {²}{{$^2$}}1 {³}{{$^3$}}1 {×}{{$\times$}}1
+}
+
+\begin{document}
+
+\title{Arquiteturas e Algoritmos de Treino de Redes Neuronais em Classificação com Classes Desequilibradas: Bank Marketing e Cardiotocography}
+
+% TODO: confirmar os autores
+\author{
+    \IEEEauthorblockN{João Abreu}
+    \IEEEauthorblockA{
+        \textit{Faculdade de Ciências Exatas e da Engenharia}\\
+        Universidade da Madeira, Madeira, Portugal
+    }
+    \and
+    \IEEEauthorblockN{João Silva}
+    \IEEEauthorblockA{
+        \textit{Faculdade de Ciências Exatas e da Engenharia}\\
+        Universidade da Madeira, Madeira, Portugal
+    }
+}
+
+\maketitle
+
+\begin{abstract}
+Comparámos três redes \textit{feed-forward} (referência, larga e profunda) e três algoritmos de treino (\textit{mini-batch gradient descent}, BFGS e Adam) em dois problemas de classificação desequilibrados: a subscrição de um depósito a prazo (Bank Marketing, 11.5\% de positivos) e o estado fetal (Cardiotocography, três classes). A biblioteca do trabalho anterior foi convertida de MATLAB para Python/NumPy e adaptada à classificação. Fizemos 30 treinos emparelhados por combinação, 540 no total, sem divergências. No Cardiotocography, a rede larga com Adam teve o melhor macro-F1 (0.868, contra 0.824 da regressão logística). No Bank, a melhor combinação (rede larga com BFGS, 0.616) quase não se distingue da regressão logística (0.611), porque antes da chamada há um único sinal forte, o sucesso na campanha anterior: a rede de referência deteta 80\% dos subscritores com esse historial e só 6\% dos restantes. O \textit{recall} baixo deve-se em boa parte ao limiar 0.5, inadequado para uma classe rara; escolhê-lo na validação sobe o macro-F1 para 0.64--0.66. Os pesos das classes têm um efeito equivalente ao de baixar o limiar. A rede profunda não trouxe ganhos.
+\end{abstract}
+
+%=====================================================================
+\section{Introdução}
+%=====================================================================
+
+Este relatório estuda como a arquitetura de uma rede neuronal e o algoritmo que a treina influenciam a qualidade de um classificador, sobretudo nas classes raras. Usámos dois problemas:
+\begin{itemize}
+    \item \textbf{Bank Marketing}~\cite{moro2014,uci_bank}: prever se um cliente subscreve um depósito a prazo depois de uma chamada (sim/não). O ficheiro \texttt{bank.csv} tem 4521 registos e 16 variáveis, numéricas e categóricas.
+    \item \textbf{Cardiotocography} (CTG)~\cite{ayres2000,uci_ctg}: classificar o estado fetal (normal, suspeito ou patológico) a partir de 21 medidas extraídas de 2126 cardiotocogramas.
+\end{itemize}
+
+Nos dois casos uma classe domina: 88.5\% de ``no'' no Bank e 77.8\% de normais no CTG. Um classificador que responda sempre a classe maioritária já tem boa \textit{accuracy}, por isso avaliamos também cada classe em separado. Os objetivos são comparar três arquiteturas e três algoritmos em condições iguais, medir o efeito do desequilíbrio e perceber quanto é que as redes ganham a modelos simples.
+
+%=====================================================================
+\section{Metodologia}
+\label{sec:metodologia}
+%=====================================================================
+
+\subsection{Inspeção dos Dados}
+
+No Bank não há valores em falta explícitos nem linhas repetidas, mas há valores em falta escondidos na categoria \texttt{unknown}: 82.0\% em \texttt{poutcome}, 29.3\% em \texttt{contact}, 4.1\% em \texttt{education} e 0.8\% em \texttt{job}. O valor \texttt{pdays}~$=-1$ significa ``nunca contactado'' e aparece em 3705 linhas, exatamente as mesmas em que \texttt{poutcome} é \texttt{unknown} e \texttt{previous} é 0. A variável \texttt{day} vai de 1 a 31: é o dia do mês, e não o dia da semana, como diz a página da UCI.
+
+No CTG removemos 3 linhas vazias ou de totais e 12 linhas duplicadas, e ficámos com 2114 observações. Há ainda 2 pares de linhas com as mesmas entradas e classes diferentes (normal e suspeito), que mantivemos, por não sabermos qual das classificações está certa. O ficheiro original foi convertido de Excel para CSV, para ser lido só com o Pandas; confirmámos que os valores são iguais.
+
+\subsection{Análise Exploratória}
+
+\textbf{Bank.} A taxa de subscrição muda muito com algumas categorias (Fig.~\ref{fig:eda}), e as diferenças têm explicação:
+\begin{itemize}
+    \item \textbf{Campanha anterior:} subscrevem 64.3\% dos clientes que aderiram antes e 9.1\% dos que nunca foram contactados. Quem já comprou um depósito mostrou que tem poupanças e que aceita este tipo de produto, por isso é natural que repita.
+    \item \textbf{Mês:} a taxa é de 6.7\% em maio e passa de 40\% em março, outubro e dezembro. Não é um simples efeito da estação do ano. Em maio fizeram-se 1398 contactos, 87\% deles a clientes com crédito à habitação, enquanto nos três meses de taxa alta houve apenas 149. O mais provável é que maio corresponda a uma campanha em massa e os outros a contactos mais selecionados. Não é só o efeito de clientes antigos: entre os nunca contactados, março e outubro continuam perto de 40\%.
+    \item \textbf{Profissão e crédito:} reformados (23.5\%) e estudantes (22.6\%) são os que mais aderem, e os operários os que menos (7.3\%). Só 22--24\% dos dois primeiros grupos têm crédito à habitação, contra 73\% dos operários. Quem paga uma prestação tem menos dinheiro livre para imobilizar: com crédito à habitação aderem 8.6\%, sem ele 15.3\%.
+\end{itemize}
+O \texttt{balance} é muito assimétrico (6.6) porque a maioria dos clientes tem saldos baixos e uns poucos têm saldos muito altos. Nenhum par de variáveis numéricas tem $|r|\geq0.7$.
+
+\textbf{CTG.} As variáveis que mais acompanham o alvo são DP ($r=0.49$), ASTV ($0.47$), ALTV ($0.43$) e AC ($-0.36$), o que tem uma razão fisiológica~\cite{figo2015}. As acelerações (AC) e uma boa variabilidade do ritmo cardíaco indicam um sistema nervoso que responde bem; aparecem acelerações em 70\% dos casos normais e só em 16--17\% dos outros. Quando falta oxigénio, a variabilidade diminui (sobe ASTV, a percentagem de tempo com variabilidade anormal) e surgem desacelerações prolongadas (DP), presentes em 53\% dos patológicos e em 4--5\% dos restantes.
+
+As variáveis do histograma são quase redundantes (Mean/Median, $r=0.95$; Width/Min, $-0.90$) porque descrevem a mesma distribuição de batimentos: a largura, por exemplo, é o máximo menos o mínimo. Não removemos \textit{outliers}, porque são valores plausíveis e, no CTG, podem ser precisamente os casos patológicos.
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.50\textwidth]{bank_categoricas_taxa.png}\hfill
+    \includegraphics[width=0.38\textwidth]{ctg_correlacao.png}
+    \caption{Análise exploratória: taxa de subscrição por categoria no Bank (esquerda) e matriz de correlação do CTG (direita).}
+    \label{fig:eda}
+\end{figure*}
+
+\subsection{Pré-processamento}
+
+Todas as estatísticas (médias, desvios, listas de categorias e pesos das classes) são calculadas só no treino. As decisões foram:
+\begin{itemize}
+    \item \textbf{\texttt{duration} fora das entradas}, porque só se conhece depois da chamada. O seu efeito é medido à parte (Secção~\ref{sec:duration}).
+    \item \textbf{Categóricas em \textit{one-hot}}, por não terem uma ordem natural. O \texttt{unknown} fica como categoria própria, porque a falta de informação pode ser informativa. Uma categoria não vista no treino fica toda a zeros.
+    \item \textbf{\texttt{pdays}~$=-1$ passa a 0} depois de $\log(1+\max(v,0))$. Um indicador ``nunca contactado'' seria redundante com \texttt{poutcome}.
+    \item \textbf{Variáveis assimétricas:} $\log(1+v)$ em \texttt{campaign}, \texttt{pdays} e \texttt{previous}; logaritmo com sinal em \texttt{balance}, que tem valores negativos; raiz quadrada em dez variáveis do CTG, com muitos zeros. Sem isto, poucos valores extremos dominariam a média e o desvio, e as restantes observações ficariam quase iguais entre si.
+    \item \textbf{Normalização} com a média e o desvio-padrão do treino, para que uma variável com valores grandes, como o saldo, não domine os gradientes nem sature a tangente hiperbólica.
+\end{itemize}
+Ficam $d=47$ entradas no Bank e $d=21$ no CTG. A variável \texttt{CLASS} do CTG não é usada, porque quase determina o alvo.
+
+\subsection{Divisão dos Dados}
+
+Usámos uma divisão aleatória estratificada 70/15/15 com a semente 42 (Tabela~\ref{tab:split}). As classes raras têm poucas observações no teste. Para um \textit{recall} de 0.7, o erro-padrão devido só ao número de observações é 0.052 nos ``yes'', 0.069 nos suspeitos e 0.088 nos patológicos, por isso diferenças de poucas centésimas nestas classes não são conclusivas. A validação tem praticamente os mesmos números, o que também torna incertos o limiar e a época escolhidos nela.
+
+\begin{table}[htbp]
+\caption{Observações por classe em cada conjunto}
+\label{tab:split}
+\centering
+\begin{tabular}{lrrrrr}
+\toprule
+& \multicolumn{2}{c}{Bank} & \multicolumn{3}{c}{CTG} \\
+Conjunto & no & yes & normal & suspeito & patológico \\
+\midrule
+Treino & 2800 & 365 & 1153 & 204 & 122 \\
+Validação & 600 & 78 & 247 & 44 & 26 \\
+Teste & 600 & 78 & 247 & 44 & 27 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A divisão pedida tem limitações. No Bank não há identificador do cliente, por isso o mesmo cliente pode estar em conjuntos diferentes, e a ordem temporal das campanhas não é respeitada. No CTG, as 2126 observações vêm de apenas 352 gravações, e \textbf{311 das 318 observações de teste (98\%) são de gravações que também estão no treino ou na validação}. Há, portanto, uma possível fuga de informação, e os resultados do CTG devem ser lidos como otimistas para gravações novas.
+
+\subsection{Redes}
+
+As três redes são totalmente ligadas, com tangente hiperbólica nas camadas escondidas (Tabela~\ref{tab:arq}). A saída é um neurónio sigmoide com entropia cruzada binária no Bank e três neurónios \textit{softmax} com entropia cruzada categórica no CTG. As duas perdas são calculadas a partir dos \textit{logits}, para evitar \textit{overflow} e $\log 0$. Os pesos iniciais são de Glorot~\cite{glorot2010}, com \textit{bias} a zero, e não há regularização. Todos os cálculos usam precisão dupla.
+
+\begin{table}[htbp]
+\caption{Arquiteturas e número de parâmetros}
+\label{tab:arq}
+\centering
+\begin{tabular}{llrr}
+\toprule
+Rede & Camadas escondidas & Bank & CTG \\
+\midrule
+A -- Referência & $1\times10$ & 491 & 253 \\
+B -- Larga & $1\times100$ & 4901 & 2503 \\
+C -- Profunda & $10\times10$ & 1481 & 1243 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Na sigmoide e no \textit{softmax}, a derivada da perda em relação aos \textit{logits} é $p-y$, por isso o mesmo \textit{backpropagation} serve os dois problemas (Listing~\ref{lst:backprop}).
+
+\begin{lstlisting}[caption={Backpropagation comum às duas saídas (\texttt{loss\_grad}).}, label={lst:backprop}]
+# derivada nos logits: p - y nos dois casos
+dZ = ((sigmoid(Z) if task == "binary"
+       else softmax(Z)) - Y) / n
+if w is not None:          # pesos das classes
+    dZ = dZ * w[:, None]
+g = np.empty_like(theta)
+for k in range(L - 1, -1, -1):
+    i, j, e, a, b = sl[k]  # posições em theta
+    g[i:j] = (A[k].T @ dZ).ravel()   # pesos
+    g[j:e] = dZ.sum(axis=0)          # bias
+    if k > 0:                        # tanh' = 1-A^2
+        dZ = (dZ @ theta[i:j].reshape(a, b).T) \
+             * (1 - A[k] ** 2)
+\end{lstlisting}
+
+\subsection{Algoritmos de Treino}
+
+O \textbf{GD} faz $\theta\leftarrow\theta-\eta g$ em \textit{mini-batches} de 32 observações, baralhados em cada época. O \textbf{Adam}~\cite{kingma2015} usa os mesmos \textit{mini-batches}, com $\beta_1=0.9$, $\beta_2=0.999$ e $\varepsilon=10^{-8}$ (Listing~\ref{lst:adam}).
+
+\begin{lstlisting}[float=htbp, caption={Passo do Adam.}, label={lst:adam}]
+m = o["beta1"] * m + (1 - o["beta1"]) * g
+v = o["beta2"] * v + (1 - o["beta2"]) * g * g
+mh = m / (1 - o["beta1"] ** t)  # correção do
+vh = v / (1 - o["beta2"] ** t)  # enviesamento
+theta = theta - o["lr"] * mh / (np.sqrt(vh)
+                                + o["eps"])
+\end{lstlisting}
+
+O \textbf{BFGS}~\cite{nocedal2006} usa o treino completo e aproxima a inversa da Hessiana, $H$ (Listing~\ref{lst:bfgs}). A \textit{line search} é de \textit{backtracking} com a condição de Armijo ($c_1=10^{-4}$, passo inicial 1, dividido por 2 até 20 vezes). O treino para quando $\lVert g\rVert<10^{-6}$, quando o orçamento acaba ou quando a \textit{line search} falha também na direção $-g$; não há outro limite de iterações.
+
+\begin{lstlisting}[caption={Atualização de $H$ no BFGS, feita por blocos no próprio array para não duplicar a matriz $p\times p$.}, label={lst:bfgs}]
+Hy = H @ yk        # s: passo, yk: dif. gradientes
+u = 0.5 * (sy + yk @ Hy) / sy ** 2 * s - Hy / sy
+left = np.column_stack([s, u])
+right = np.vstack([u, s])
+for i in range(0, len(s), block):  # H += su'+us'
+    H[i:i + block] += left[i:i + block] @ right
+\end{lstlisting}
+
+\textbf{Regras comuns:} na repetição $k$, os três algoritmos partem dos mesmos pesos (semente $k$); o orçamento é de 500 épocas-equivalentes (uma passagem pelo treino ou uma avaliação completa do gradiente, incluindo as da \textit{line search}); e todos devolvem os parâmetros com a menor perda de validação. O \textit{notebook} faz sempre todos os treinos de raiz e não guarda modelos em disco.
+
+\subsection{Verificação do Código}
+
+Comparámos o gradiente analítico com diferenças finitas centrais nas três redes e nos dois tipos de saída, com e sem pesos das classes. O erro relativo máximo foi $3.6\times10^{-6}$, contando os parâmetros com gradiente acima de $10^{-6}$; abaixo disso, o arredondamento das diferenças finitas domina o quociente. As métricas, escritas por nós, foram comparadas com as do scikit-learn numa \textit{run} de cada \textit{dataset}; a diferença máxima foi $5.6\times10^{-17}$, ao nível do arredondamento.
+
+\subsection{Afinação do Learning Rate}
+
+O \textit{learning rate} do GD e do Adam foi escolhido por validação cruzada estratificada com 5 \textit{folds}, implementada por nós, sobre o treino e a validação juntos. O teste nunca entra e o pré-processamento é reajustado em cada \textit{fold}. Testámos 6 valores numa grelha logarítmica ($10^{-3}$ a $0.316$ no GD, $10^{-4}$ a $0.0316$ no Adam), com as sementes 42 a 46. O critério é a menor mediana da entropia cruzada de validação (Tabela~\ref{tab:lr} e Fig.~\ref{fig:tuning}). Em dois casos (rede A do CTG, com GD e com Adam) o melhor valor ficou no limite da grelha; testámos mais um valor e a escolha não mudou.
+
+As curvas têm forma de U: com $\eta$ pequeno, as 500 épocas não chegam para convergir; com $\eta$ grande, os passos saltam por cima do mínimo. No GD, a rede larga ficou com um $\eta$ cerca de três vezes menor do que a rede A, provavelmente porque, com 100 neurónios a contribuir para a saída, o mesmo passo altera-a muito mais.
+
+\begin{table}[htbp]
+\caption{Learning rates escolhidos}
+\label{tab:lr}
+\centering
+\begin{tabular}{lcccc}
+\toprule
+& \multicolumn{2}{c}{Bank} & \multicolumn{2}{c}{CTG} \\
+Rede & GD & Adam & GD & Adam \\
+\midrule
+A & 0.1 & 0.00316 & 0.316 & 0.0316 \\
+B & 0.0316 & 0.001 & 0.1 & 0.001 \\
+C & 0.0316 & 0.001 & 0.1 & 0.00316 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.49\textwidth]{bank_afinacao.png}\hfill
+    \includegraphics[width=0.49\textwidth]{ctg_afinacao.png}
+    \caption{Entropia cruzada de validação em função do \textit{learning rate} (mediana e mínimo--máximo dos 5 \textit{folds}; a estrela marca o valor escolhido).}
+    \label{fig:tuning}
+\end{figure*}
+
+\subsection{Experiências Finais e Desequilíbrio}
+
+Treinámos as 18 combinações com as sementes 1 a 30. No Bank avaliámos dois limiares de decisão: 0.5 e o que maximiza o F1 da classe ``yes'' na validação.
+
+No estudo do desequilíbrio, cada observação da classe $c$ é pesada por $w_c=n/(K\,n_c)$. Os pesos são 0.57 e 4.34 no Bank (no, yes) e 0.43, 2.42 e 4.04 no CTG (normal, suspeito, patológico). O algoritmo foi escolhido em cada \textit{dataset} pela posição média na perda de validação das três redes. No Bank ganha o Adam (1.33, contra 1.67 do GD e 3.00 do BFGS); no CTG o Adam e o GD empatam (1.67, contra 2.67 do BFGS) e mantivemos o Adam, para os dois estudos serem comparáveis. Esta escolha foi feita antes de vermos os resultados no teste, para não os influenciar; pela mesma razão, os modelos de referência só foram avaliados no fim. Nas \textit{runs} com pesos, a perda de validação que escolhe a época também é ponderada, para o critério ser o mesmo que se otimiza.
+
+%=====================================================================
+\section{Resultados}
+\label{sec:resultados}
+%=====================================================================
+
+\subsection{Curvas de Treino}
+
+Na Fig.~\ref{fig:curvas}, a perda de treino desce ao longo do treino, sem subidas no BFGS e com pequenas oscilações no GD e no Adam, por causa dos \textit{mini-batches}. A de validação desce no início e volta a subir. Isto acontece porque, depois de aprender os padrões gerais, a rede começa a decorar as observações de treino. O caso extremo é o BFGS na rede larga do Bank: a perda de treino chega praticamente a zero e a de validação sobe de 0.318, por volta da época 25, para 11.0. A rede tem 4901 parâmetros para 3165 observações, ou seja, liberdade suficiente para decorar tudo, e o BFGS é o algoritmo que melhor aproveita essa liberdade. Como a entropia cruzada penaliza muito os erros cometidos com grande confiança, bastam alguns para a perda disparar.
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.49\textwidth]{bank_treino_A.png}\hfill
+    \includegraphics[width=0.49\textwidth]{ctg_treino_A.png}\\[1mm]
+    \includegraphics[width=0.49\textwidth]{bank_treino_B.png}\hfill
+    \includegraphics[width=0.49\textwidth]{ctg_treino_B.png}\\[1mm]
+    \includegraphics[width=0.49\textwidth]{bank_treino_C.png}\hfill
+    \includegraphics[width=0.49\textwidth]{ctg_treino_C.png}
+    \caption{Entropia cruzada de treino e de validação das redes A, B e C (de cima para baixo) no Bank (esquerda) e no CTG (direita): mediana e intervalo interquartil de 30 \textit{runs}, em escala logarítmica.}
+    \label{fig:curvas}
+\end{figure*}
+
+A Tabela~\ref{tab:treino} mostra o mesmo em números: a época de menor perda e a de melhor macro-F1 de validação, a perda no melhor ponto e no fim, o tempo até ao melhor modelo e o custo de cada avaliação do gradiente. Nas nove combinações de cada problema, a perda de validação acaba acima do seu mínimo, ou seja, há sobreajuste em todas. O caso da rede larga do CTG mostra porquê: com o GD a perda de treino para em 0.012 e a de validação só sobe de 0.137 para 0.209; com o BFGS a de treino chega a 0.001 e a de validação sobe para 4.986. Quanto mais a rede decora, mais confiante fica, e os erros que comete na validação custam muito mais.
+
+\begin{table*}[!t]
+\caption{Convergência, sobreajuste e custo do treino (medianas de 30 runs; CE = entropia cruzada)}
+\label{tab:treino}
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrrrrrrrrrrrrr}
+\toprule
+& & \multicolumn{7}{c}{Bank} & \multicolumn{7}{c}{CTG} \\
+Rede & Alg. & Ép. CE & Ép. F1 & Melhor val. & Val. final & Treino final & Até à melhor (s) & ms/aval. & Ép. CE & Ép. F1 & Melhor val. & Val. final & Treino final & Até à melhor (s) & ms/aval. \\
+\midrule
+A & GD & 22 & 63 & 0.318 & 0.556 & 0.162 & 0.27 & 12.4 & 44 & 76 & 0.136 & 0.307 & 0.051 & 0.31 & 7.0 \\
+A & BFGS & 25 & 43.5 & 0.318 & 0.614 & 0.143 & 0.33 & 15.1 & 30.5 & 28.5 & 0.146 & 1.802 & 0.045 & 0.08 & 3.0 \\
+A & Adam & 9 & 43.5 & 0.317 & 0.699 & 0.131 & 0.15 & 15.3 & 23 & 47 & 0.153 & 0.298 & 0.078 & 0.18 & 8.4 \\
+\midrule
+B & GD & 72.5 & 144.5 & 0.317 & 0.436 & 0.123 & 2.51 & 35.5 & 76.5 & 228.5 & 0.137 & 0.209 & 0.012 & 1.20 & 16.4 \\
+B & BFGS & 25 & 44.5 & 0.318 & 11.030 & 0.000 & 35.2 & 1413 & 27 & 33.5 & 0.144 & 4.986 & 0.001 & 8.22 & 292 \\
+B & Adam & 14 & 28 & 0.317 & 1.129 & 0.003 & 0.58 & 39.5 & 114 & 256.5 & 0.131 & 0.219 & 0.011 & 2.28 & 18.6 \\
+\midrule
+C & GD & 33.5 & 65 & 0.317 & 0.587 & 0.122 & 2.06 & 62.3 & 58 & 205.5 & 0.168 & 0.349 & 0.045 & 1.51 & 25.8 \\
+C & BFGS & 39 & 53 & 0.322 & 0.615 & 0.144 & 3.98 & 66.2 & 44.5 & 60 & 0.188 & 0.906 & 0.016 & 2.49 & 33.7 \\
+C & Adam & 10 & 18 & 0.319 & 0.719 & 0.097 & 0.54 & 53.7 & 58 & 142.5 & 0.162 & 0.357 & 0.035 & 1.55 & 27.0 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\subsection{Desempenho no Teste}
+
+As Tabelas~\ref{tab:sumbank} e~\ref{tab:sumctg} resumem os resultados, e as Tabelas~\ref{tab:restbank} e~\ref{tab:restctg} têm as restantes métricas. A distribuição do macro-F1, as curvas ROC e de precisão-\textit{recall} e as métricas por classe do CTG estão na Fig.~\ref{fig:teste}, e as matrizes de confusão na Fig.~\ref{fig:confusao}.
+
+\begin{table}[htbp]
+\caption{Bank: resultados no teste (30 runs, limiar 0.5; * = limiar escolhido na validação)}
+\label{tab:sumbank}
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcccccr}
+\toprule
+Rede & Alg. & Accuracy & Macro-F1 & Med. & Melhor & Pior & Tempo (s) \\
+\midrule
+A & GD & 0.892\,$\pm$\,0.004 & 0.577\,$\pm$\,0.024 & 0.584 & 0.615 & 0.526 & 6.2 \\
+A & BFGS & 0.891\,$\pm$\,0.003 & 0.592\,$\pm$\,0.021 & 0.594 & 0.627 & 0.543 & 6.1 \\
+A & Adam & 0.893\,$\pm$\,0.004 & 0.601\,$\pm$\,0.016 & 0.602 & 0.636 & 0.557 & 7.9 \\
+\midrule
+B & GD & 0.893\,$\pm$\,0.003 & 0.595\,$\pm$\,0.014 & 0.594 & 0.624 & 0.569 & 17.8 \\
+B & BFGS & 0.894\,$\pm$\,0.002 & 0.616\,$\pm$\,0.011 & 0.618 & 0.634 & 0.587 & 629.9 \\
+B & Adam & 0.894\,$\pm$\,0.002 & 0.600\,$\pm$\,0.009 & 0.598 & 0.615 & 0.579 & 19.9 \\
+\midrule
+C & GD & 0.891\,$\pm$\,0.004 & 0.589\,$\pm$\,0.023 & 0.591 & 0.625 & 0.538 & 33.8 \\
+C & BFGS & 0.889\,$\pm$\,0.005 & 0.602\,$\pm$\,0.031 & 0.607 & 0.642 & 0.483 & 32.9 \\
+C & Adam & 0.891\,$\pm$\,0.003 & 0.582\,$\pm$\,0.017 & 0.584 & 0.611 & 0.538 & 27.0 \\
+\midrule
+\multicolumn{2}{l}{Regressão logística} & 0.894 & 0.611 & -- & -- & -- & -- \\
+\multicolumn{2}{l}{Regressão logística*} & 0.891 & 0.657 & -- & -- & -- & -- \\
+\multicolumn{2}{l}{Classe maioritária} & 0.885 & 0.469 & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[htbp]
+\caption{CTG: resultados no teste (30 runs)}
+\label{tab:sumctg}
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcccccr}
+\toprule
+Rede & Alg. & Accuracy & Macro-F1 & Med. & Melhor & Pior & Tempo (s) \\
+\midrule
+A & GD & 0.926\,$\pm$\,0.009 & 0.853\,$\pm$\,0.019 & 0.854 & 0.892 & 0.796 & 3.5 \\
+A & BFGS & 0.918\,$\pm$\,0.009 & 0.832\,$\pm$\,0.020 & 0.833 & 0.864 & 0.794 & 1.4 \\
+A & Adam & 0.920\,$\pm$\,0.007 & 0.840\,$\pm$\,0.015 & 0.843 & 0.874 & 0.813 & 4.3 \\
+\midrule
+B & GD & 0.931\,$\pm$\,0.006 & 0.864\,$\pm$\,0.010 & 0.863 & 0.888 & 0.844 & 8.2 \\
+B & BFGS & 0.924\,$\pm$\,0.010 & 0.847\,$\pm$\,0.024 & 0.851 & 0.889 & 0.798 & 116.7 \\
+B & Adam & 0.933\,$\pm$\,0.004 & 0.868\,$\pm$\,0.009 & 0.869 & 0.883 & 0.851 & 9.4 \\
+\midrule
+C & GD & 0.919\,$\pm$\,0.009 & 0.840\,$\pm$\,0.018 & 0.842 & 0.870 & 0.800 & 12.9 \\
+C & BFGS & 0.913\,$\pm$\,0.011 & 0.821\,$\pm$\,0.024 & 0.822 & 0.859 & 0.754 & 17.2 \\
+C & Adam & 0.923\,$\pm$\,0.010 & 0.843\,$\pm$\,0.020 & 0.843 & 0.880 & 0.797 & 13.4 \\
+\midrule
+\multicolumn{2}{l}{Regressão logística} & 0.912 & 0.824 & -- & -- & -- & -- \\
+\multicolumn{2}{l}{Classe maioritária} & 0.777 & 0.291 & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table*}[!t]
+\caption{Bank: restantes métricas no teste (média $\pm$ desvio-padrão de 30 runs; * = limiar escolhido na validação)}
+\label{tab:restbank}
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccccc}
+\toprule
+& A, GD & A, BFGS & A, Adam & B, GD & B, BFGS & B, Adam & C, GD & C, BFGS & C, Adam \\
+\midrule
+Acc. balanceada = recall macro & 0.560\,$\pm$\,0.015 & 0.570\,$\pm$\,0.014 & 0.575\,$\pm$\,0.011 & 0.571\,$\pm$\,0.009 & 0.587\,$\pm$\,0.008 & 0.575\,$\pm$\,0.006 & 0.568\,$\pm$\,0.016 & 0.579\,$\pm$\,0.021 & 0.563\,$\pm$\,0.011 \\
+Precisão macro & 0.772\,$\pm$\,0.046 & 0.754\,$\pm$\,0.032 & 0.775\,$\pm$\,0.035 & 0.770\,$\pm$\,0.028 & 0.773\,$\pm$\,0.020 & 0.780\,$\pm$\,0.022 & 0.752\,$\pm$\,0.034 & 0.736\,$\pm$\,0.054 & 0.757\,$\pm$\,0.026 \\
+P = R = F1 micro & 0.892\,$\pm$\,0.004 & 0.891\,$\pm$\,0.003 & 0.893\,$\pm$\,0.004 & 0.893\,$\pm$\,0.003 & 0.894\,$\pm$\,0.002 & 0.894\,$\pm$\,0.002 & 0.891\,$\pm$\,0.004 & 0.889\,$\pm$\,0.005 & 0.891\,$\pm$\,0.003 \\
+F1 ponderado & 0.858\,$\pm$\,0.007 & 0.861\,$\pm$\,0.006 & 0.864\,$\pm$\,0.005 & 0.862\,$\pm$\,0.004 & 0.868\,$\pm$\,0.003 & 0.864\,$\pm$\,0.003 & 0.860\,$\pm$\,0.006 & 0.862\,$\pm$\,0.008 & 0.859\,$\pm$\,0.004 \\
+Entropia cruzada & 0.316\,$\pm$\,0.004 & 0.317\,$\pm$\,0.004 & 0.317\,$\pm$\,0.004 & 0.314\,$\pm$\,0.002 & 0.317\,$\pm$\,0.002 & 0.316\,$\pm$\,0.003 & 0.317\,$\pm$\,0.007 & 0.320\,$\pm$\,0.008 & 0.318\,$\pm$\,0.006 \\
+Precisão (no) & 0.897\,$\pm$\,0.003 & 0.900\,$\pm$\,0.003 & 0.901\,$\pm$\,0.002 & 0.900\,$\pm$\,0.002 & 0.903\,$\pm$\,0.002 & 0.901\,$\pm$\,0.001 & 0.899\,$\pm$\,0.003 & 0.902\,$\pm$\,0.004 & 0.898\,$\pm$\,0.002 \\
+Precisão (yes) & 0.647\,$\pm$\,0.090 & 0.607\,$\pm$\,0.062 & 0.650\,$\pm$\,0.069 & 0.640\,$\pm$\,0.054 & 0.644\,$\pm$\,0.040 & 0.659\,$\pm$\,0.044 & 0.604\,$\pm$\,0.067 & 0.570\,$\pm$\,0.109 & 0.616\,$\pm$\,0.052 \\
+Recall (no) & 0.991\,$\pm$\,0.003 & 0.987\,$\pm$\,0.004 & 0.988\,$\pm$\,0.003 & 0.989\,$\pm$\,0.002 & 0.986\,$\pm$\,0.002 & 0.989\,$\pm$\,0.002 & 0.987\,$\pm$\,0.004 & 0.981\,$\pm$\,0.007 & 0.989\,$\pm$\,0.004 \\
+Recall (yes) & 0.128\,$\pm$\,0.031 & 0.153\,$\pm$\,0.030 & 0.162\,$\pm$\,0.022 & 0.154\,$\pm$\,0.018 & 0.187\,$\pm$\,0.016 & 0.161\,$\pm$\,0.014 & 0.148\,$\pm$\,0.033 & 0.178\,$\pm$\,0.046 & 0.137\,$\pm$\,0.025 \\
+F1 (no) & 0.942\,$\pm$\,0.002 & 0.941\,$\pm$\,0.002 & 0.943\,$\pm$\,0.002 & 0.942\,$\pm$\,0.002 & 0.943\,$\pm$\,0.001 & 0.943\,$\pm$\,0.001 & 0.941\,$\pm$\,0.002 & 0.940\,$\pm$\,0.003 & 0.941\,$\pm$\,0.001 \\
+F1 (yes) & 0.213\,$\pm$\,0.046 & 0.244\,$\pm$\,0.041 & 0.259\,$\pm$\,0.030 & 0.248\,$\pm$\,0.026 & 0.289\,$\pm$\,0.021 & 0.258\,$\pm$\,0.018 & 0.236\,$\pm$\,0.045 & 0.265\,$\pm$\,0.061 & 0.223\,$\pm$\,0.033 \\
+ROC-AUC & 0.726\,$\pm$\,0.010 & 0.722\,$\pm$\,0.008 & 0.719\,$\pm$\,0.009 & 0.729\,$\pm$\,0.010 & 0.719\,$\pm$\,0.006 & 0.719\,$\pm$\,0.008 & 0.715\,$\pm$\,0.014 & 0.714\,$\pm$\,0.009 & 0.713\,$\pm$\,0.016 \\
+Average precision & 0.349\,$\pm$\,0.017 & 0.343\,$\pm$\,0.017 & 0.345\,$\pm$\,0.016 & 0.364\,$\pm$\,0.008 & 0.354\,$\pm$\,0.010 & 0.352\,$\pm$\,0.011 & 0.340\,$\pm$\,0.022 & 0.337\,$\pm$\,0.022 & 0.337\,$\pm$\,0.020 \\
+Limiar da validação & 0.252\,$\pm$\,0.041 & 0.280\,$\pm$\,0.052 & 0.255\,$\pm$\,0.033 & 0.252\,$\pm$\,0.045 & 0.286\,$\pm$\,0.055 & 0.261\,$\pm$\,0.039 & 0.219\,$\pm$\,0.046 & 0.262\,$\pm$\,0.059 & 0.238\,$\pm$\,0.049 \\
+Accuracy* & 0.875\,$\pm$\,0.013 & 0.873\,$\pm$\,0.014 & 0.874\,$\pm$\,0.013 & 0.877\,$\pm$\,0.014 & 0.878\,$\pm$\,0.016 & 0.880\,$\pm$\,0.010 & 0.865\,$\pm$\,0.021 & 0.865\,$\pm$\,0.020 & 0.869\,$\pm$\,0.016 \\
+Macro-F1* & 0.648\,$\pm$\,0.014 & 0.647\,$\pm$\,0.016 & 0.650\,$\pm$\,0.010 & 0.658\,$\pm$\,0.014 & 0.652\,$\pm$\,0.014 & 0.655\,$\pm$\,0.013 & 0.645\,$\pm$\,0.018 & 0.643\,$\pm$\,0.022 & 0.638\,$\pm$\,0.017 \\
+Precisão (yes)* & 0.453\,$\pm$\,0.064 & 0.446\,$\pm$\,0.071 & 0.449\,$\pm$\,0.056 & 0.472\,$\pm$\,0.060 & 0.478\,$\pm$\,0.079 & 0.478\,$\pm$\,0.056 & 0.416\,$\pm$\,0.070 & 0.412\,$\pm$\,0.073 & 0.420\,$\pm$\,0.067 \\
+Recall (yes)* & 0.314\,$\pm$\,0.049 & 0.318\,$\pm$\,0.048 & 0.321\,$\pm$\,0.042 & 0.335\,$\pm$\,0.062 & 0.317\,$\pm$\,0.053 & 0.316\,$\pm$\,0.044 & 0.338\,$\pm$\,0.059 & 0.334\,$\pm$\,0.059 & 0.306\,$\pm$\,0.041 \\
+F1 (yes)* & 0.365\,$\pm$\,0.027 & 0.365\,$\pm$\,0.029 & 0.370\,$\pm$\,0.018 & 0.384\,$\pm$\,0.030 & 0.372\,$\pm$\,0.027 & 0.376\,$\pm$\,0.026 & 0.365\,$\pm$\,0.030 & 0.362\,$\pm$\,0.038 & 0.349\,$\pm$\,0.029 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{table*}[!t]
+\caption{CTG: restantes métricas no teste (média $\pm$ desvio-padrão de 30 runs)}
+\label{tab:restctg}
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccccc}
+\toprule
+& A, GD & A, BFGS & A, Adam & B, GD & B, BFGS & B, Adam & C, GD & C, BFGS & C, Adam \\
+\midrule
+Acc. balanceada = recall macro & 0.852\,$\pm$\,0.024 & 0.833\,$\pm$\,0.018 & 0.840\,$\pm$\,0.021 & 0.859\,$\pm$\,0.013 & 0.846\,$\pm$\,0.024 & 0.864\,$\pm$\,0.011 & 0.840\,$\pm$\,0.026 & 0.821\,$\pm$\,0.027 & 0.840\,$\pm$\,0.024 \\
+Precisão macro & 0.859\,$\pm$\,0.019 & 0.833\,$\pm$\,0.023 & 0.848\,$\pm$\,0.023 & 0.872\,$\pm$\,0.009 & 0.849\,$\pm$\,0.026 & 0.875\,$\pm$\,0.009 & 0.848\,$\pm$\,0.018 & 0.826\,$\pm$\,0.027 & 0.854\,$\pm$\,0.024 \\
+P = R = F1 micro & 0.926\,$\pm$\,0.009 & 0.918\,$\pm$\,0.009 & 0.920\,$\pm$\,0.007 & 0.931\,$\pm$\,0.006 & 0.924\,$\pm$\,0.010 & 0.933\,$\pm$\,0.004 & 0.919\,$\pm$\,0.009 & 0.913\,$\pm$\,0.011 & 0.923\,$\pm$\,0.010 \\
+F1 ponderado & 0.927\,$\pm$\,0.009 & 0.918\,$\pm$\,0.009 & 0.922\,$\pm$\,0.007 & 0.932\,$\pm$\,0.005 & 0.924\,$\pm$\,0.010 & 0.934\,$\pm$\,0.004 & 0.920\,$\pm$\,0.010 & 0.914\,$\pm$\,0.011 & 0.923\,$\pm$\,0.010 \\
+Entropia cruzada & 0.205\,$\pm$\,0.027 & 0.223\,$\pm$\,0.044 & 0.213\,$\pm$\,0.039 & 0.186\,$\pm$\,0.020 & 0.217\,$\pm$\,0.017 & 0.184\,$\pm$\,0.011 & 0.208\,$\pm$\,0.031 & 0.233\,$\pm$\,0.036 & 0.212\,$\pm$\,0.030 \\
+Precisão (normal) & 0.972\,$\pm$\,0.008 & 0.967\,$\pm$\,0.006 & 0.972\,$\pm$\,0.010 & 0.972\,$\pm$\,0.005 & 0.970\,$\pm$\,0.005 & 0.974\,$\pm$\,0.004 & 0.970\,$\pm$\,0.013 & 0.967\,$\pm$\,0.011 & 0.970\,$\pm$\,0.012 \\
+Precisão (suspeito) & 0.719\,$\pm$\,0.028 & 0.705\,$\pm$\,0.030 & 0.697\,$\pm$\,0.027 & 0.733\,$\pm$\,0.022 & 0.718\,$\pm$\,0.032 & 0.741\,$\pm$\,0.016 & 0.702\,$\pm$\,0.041 & 0.692\,$\pm$\,0.048 & 0.715\,$\pm$\,0.040 \\
+Precisão (patológico) & 0.887\,$\pm$\,0.050 & 0.825\,$\pm$\,0.054 & 0.875\,$\pm$\,0.067 & 0.913\,$\pm$\,0.016 & 0.859\,$\pm$\,0.053 & 0.911\,$\pm$\,0.019 & 0.874\,$\pm$\,0.045 & 0.819\,$\pm$\,0.061 & 0.876\,$\pm$\,0.065 \\
+Recall (normal) & 0.963\,$\pm$\,0.007 & 0.963\,$\pm$\,0.006 & 0.959\,$\pm$\,0.010 & 0.966\,$\pm$\,0.005 & 0.965\,$\pm$\,0.006 & 0.966\,$\pm$\,0.004 & 0.958\,$\pm$\,0.015 & 0.959\,$\pm$\,0.011 & 0.963\,$\pm$\,0.012 \\
+Recall (suspeito) & 0.803\,$\pm$\,0.044 & 0.735\,$\pm$\,0.042 & 0.798\,$\pm$\,0.062 & 0.816\,$\pm$\,0.024 & 0.759\,$\pm$\,0.049 & 0.826\,$\pm$\,0.027 & 0.789\,$\pm$\,0.092 & 0.758\,$\pm$\,0.060 & 0.792\,$\pm$\,0.076 \\
+Recall (patológico) & 0.789\,$\pm$\,0.053 & 0.802\,$\pm$\,0.040 & 0.763\,$\pm$\,0.057 & 0.796\,$\pm$\,0.033 & 0.815\,$\pm$\,0.058 & 0.801\,$\pm$\,0.031 & 0.773\,$\pm$\,0.056 & 0.747\,$\pm$\,0.069 & 0.764\,$\pm$\,0.039 \\
+F1 (normal) & 0.967\,$\pm$\,0.005 & 0.965\,$\pm$\,0.005 & 0.966\,$\pm$\,0.004 & 0.969\,$\pm$\,0.003 & 0.967\,$\pm$\,0.004 & 0.970\,$\pm$\,0.003 & 0.964\,$\pm$\,0.006 & 0.963\,$\pm$\,0.006 & 0.966\,$\pm$\,0.006 \\
+F1 (suspeito) & 0.758\,$\pm$\,0.027 & 0.719\,$\pm$\,0.031 & 0.742\,$\pm$\,0.026 & 0.772\,$\pm$\,0.016 & 0.738\,$\pm$\,0.036 & 0.781\,$\pm$\,0.014 & 0.738\,$\pm$\,0.038 & 0.722\,$\pm$\,0.036 & 0.749\,$\pm$\,0.038 \\
+F1 (patológico) & 0.833\,$\pm$\,0.035 & 0.812\,$\pm$\,0.034 & 0.811\,$\pm$\,0.028 & 0.850\,$\pm$\,0.021 & 0.835\,$\pm$\,0.042 & 0.852\,$\pm$\,0.019 & 0.818\,$\pm$\,0.030 & 0.778\,$\pm$\,0.046 & 0.814\,$\pm$\,0.031 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.49\textwidth]{bank_boxplots.png}\hfill
+    \includegraphics[width=0.49\textwidth]{ctg_boxplots.png}\\[1mm]
+    \includegraphics[width=0.44\textwidth]{bank_roc_pr.png}\hfill
+    \includegraphics[width=0.54\textwidth]{ctg_por_classe_metricas.png}
+    \caption{Em cima: macro-F1 no teste das 9 combinações no Bank e no CTG. Em baixo: curvas ROC e de precisão-\textit{recall} do Bank, na \textit{run} mediana de cada rede com o seu melhor algoritmo (esquerda), e métricas por classe do CTG (direita).}
+    \label{fig:teste}
+\end{figure*}
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.40\textwidth]{bank_confusao.png}\hspace{8mm}
+    \includegraphics[width=0.40\textwidth]{ctg_confusao.png}
+    \caption{Matrizes de confusão no teste, normalizadas por linha (média de 30 \textit{runs}), no Bank (esquerda) e no CTG (direita).}
+    \label{fig:confusao}
+\end{figure*}
+
+\subsection{Estudo do Desequilíbrio}
+
+A Tabela~\ref{tab:imb} e a Fig.~\ref{fig:imb} comparam a perda com e sem pesos das classes e, no Bank, os dois limiares.
+
+\begin{table*}[!t]
+\caption{Estudo do desequilíbrio com o Adam (média $\pm$ desvio-padrão de 30 runs)}
+\label{tab:imb}
+\centering
+\footnotesize
+\begin{tabular}{llccccc}
+\toprule
+\multicolumn{7}{c}{Bank} \\
+Rede & Variante & Accuracy & Acc. balanceada & Macro-F1 & Precisão (yes) & Recall (yes) \\
+\midrule
+A & Sem pesos & 0.893\,$\pm$\,0.004 & 0.575\,$\pm$\,0.011 & 0.601\,$\pm$\,0.016 & 0.650\,$\pm$\,0.069 & 0.162\,$\pm$\,0.022 \\
+A & Com pesos & 0.711\,$\pm$\,0.028 & 0.652\,$\pm$\,0.013 & 0.566\,$\pm$\,0.016 & 0.217\,$\pm$\,0.015 & 0.576\,$\pm$\,0.042 \\
+A & Sem pesos, limiar & 0.874\,$\pm$\,0.013 & 0.634\,$\pm$\,0.013 & 0.650\,$\pm$\,0.010 & 0.449\,$\pm$\,0.056 & 0.321\,$\pm$\,0.042 \\
+A & Com pesos, limiar & 0.874\,$\pm$\,0.013 & 0.623\,$\pm$\,0.012 & 0.641\,$\pm$\,0.014 & 0.442\,$\pm$\,0.059 & 0.298\,$\pm$\,0.033 \\
+\midrule
+B & Sem pesos & 0.894\,$\pm$\,0.002 & 0.575\,$\pm$\,0.006 & 0.600\,$\pm$\,0.009 & 0.659\,$\pm$\,0.044 & 0.161\,$\pm$\,0.014 \\
+B & Com pesos & 0.716\,$\pm$\,0.028 & 0.653\,$\pm$\,0.012 & 0.569\,$\pm$\,0.017 & 0.220\,$\pm$\,0.016 & 0.570\,$\pm$\,0.037 \\
+B & Sem pesos, limiar & 0.880\,$\pm$\,0.010 & 0.635\,$\pm$\,0.016 & 0.655\,$\pm$\,0.013 & 0.478\,$\pm$\,0.056 & 0.316\,$\pm$\,0.044 \\
+B & Com pesos, limiar & 0.873\,$\pm$\,0.009 & 0.634\,$\pm$\,0.015 & 0.649\,$\pm$\,0.011 & 0.441\,$\pm$\,0.045 & 0.322\,$\pm$\,0.043 \\
+\midrule
+C & Sem pesos & 0.891\,$\pm$\,0.003 & 0.563\,$\pm$\,0.011 & 0.582\,$\pm$\,0.017 & 0.616\,$\pm$\,0.052 & 0.137\,$\pm$\,0.025 \\
+C & Com pesos & 0.719\,$\pm$\,0.034 & 0.657\,$\pm$\,0.011 & 0.572\,$\pm$\,0.019 & 0.224\,$\pm$\,0.017 & 0.576\,$\pm$\,0.049 \\
+C & Sem pesos, limiar & 0.869\,$\pm$\,0.016 & 0.624\,$\pm$\,0.015 & 0.638\,$\pm$\,0.017 & 0.420\,$\pm$\,0.067 & 0.306\,$\pm$\,0.041 \\
+C & Com pesos, limiar & 0.858\,$\pm$\,0.016 & 0.622\,$\pm$\,0.017 & 0.629\,$\pm$\,0.018 & 0.373\,$\pm$\,0.057 & 0.315\,$\pm$\,0.042 \\
+\bottomrule
+\end{tabular}\\[2mm]
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llccccccc}
+\toprule
+\multicolumn{9}{c}{CTG} \\
+Rede & Variante & Accuracy & Acc. balanceada & Macro-F1 & Precisão (suspeito) & Recall (suspeito) & Precisão (patológico) & Recall (patológico) \\
+\midrule
+A & Sem pesos & 0.920\,$\pm$\,0.007 & 0.840\,$\pm$\,0.021 & 0.840\,$\pm$\,0.015 & 0.697\,$\pm$\,0.027 & 0.798\,$\pm$\,0.062 & 0.875\,$\pm$\,0.067 & 0.763\,$\pm$\,0.057 \\
+A & Com pesos & 0.903\,$\pm$\,0.014 & 0.864\,$\pm$\,0.018 & 0.828\,$\pm$\,0.022 & 0.625\,$\pm$\,0.044 & 0.848\,$\pm$\,0.050 & 0.807\,$\pm$\,0.056 & 0.821\,$\pm$\,0.046 \\
+\midrule
+B & Sem pesos & 0.933\,$\pm$\,0.004 & 0.864\,$\pm$\,0.011 & 0.868\,$\pm$\,0.009 & 0.741\,$\pm$\,0.016 & 0.826\,$\pm$\,0.027 & 0.911\,$\pm$\,0.019 & 0.801\,$\pm$\,0.031 \\
+B & Com pesos & 0.922\,$\pm$\,0.008 & 0.889\,$\pm$\,0.010 & 0.862\,$\pm$\,0.010 & 0.665\,$\pm$\,0.031 & 0.888\,$\pm$\,0.034 & 0.887\,$\pm$\,0.028 & 0.842\,$\pm$\,0.019 \\
+\midrule
+C & Sem pesos & 0.923\,$\pm$\,0.010 & 0.840\,$\pm$\,0.024 & 0.843\,$\pm$\,0.020 & 0.715\,$\pm$\,0.040 & 0.792\,$\pm$\,0.076 & 0.876\,$\pm$\,0.065 & 0.764\,$\pm$\,0.039 \\
+C & Com pesos & 0.893\,$\pm$\,0.016 & 0.868\,$\pm$\,0.017 & 0.823\,$\pm$\,0.024 & 0.589\,$\pm$\,0.038 & 0.886\,$\pm$\,0.047 & 0.825\,$\pm$\,0.076 & 0.815\,$\pm$\,0.041 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.49\textwidth]{bank_desequilibrio.png}\hfill
+    \includegraphics[width=0.49\textwidth]{ctg_desequilibrio.png}
+    \caption{Efeito dos pesos das classes e do limiar no Bank (esquerda) e no CTG (direita).}
+    \label{fig:imb}
+\end{figure*}
+
+\subsection{Efeito da Variável duration}
+\label{sec:duration}
+
+Com \texttt{duration} nas entradas (rede A, Adam), a AUC sobe de 0.719 para 0.897, a \textit{average precision} de 0.345 para 0.500 e o macro-F1 de 0.601 para 0.688. A razão é simples: quem está interessado fica mais tempo ao telefone a ouvir as condições e a tratar da adesão, e quem não está desliga cedo. A mediana é de 442~s nos ``yes'' e de 167~s nos ``no''. A duração é, portanto, uma consequência do interesse e não uma causa, e só se conhece quando a chamada termina. Usá-la daria um modelo bom no papel e inútil para decidir a quem telefonar.
+
+%=====================================================================
+\section{Discussão}
+\label{sec:discussao}
+%=====================================================================
+
+Nesta secção procuramos explicar os resultados e não só descrevê-los. As análises adicionais foram feitas depois de todas as escolhas estarem fechadas. Quando a causa não foi testada diretamente, dizemo-lo.
+
+\subsection{Porque é que no Bank Todas as Redes Dão Quase o Mesmo?}
+
+As nove combinações têm \textit{accuracy} entre 0.889 e 0.894 e macro-F1 entre 0.577 e 0.616, ao nível da regressão logística (0.611). Só a rede larga com BFGS a ultrapassa na maioria das \textit{runs} (23 em 30); nas outras combinações são entre 0 e 12. Com o limiar ajustado a conclusão mantém-se: as redes ficam entre 0.638 e 0.658 e a regressão logística chega a 0.657. Para perceber porquê, vimos que ``yes'' a rede A com Adam consegue detetar. Dos 11 que tinham aderido na campanha anterior deteta 80\%; dos outros 67, apenas 5.8\%. Uma regra de uma linha, ``prever yes se \texttt{poutcome} for \texttt{success}'', tem precisão 0.65 e \textit{recall} 0.14, quase igual à rede (0.65 e 0.16).
+
+Ou seja, antes da chamada há um único sinal forte nos dados, e esse sinal é uma só coluna \textit{one-hot}, que um modelo linear já aproveita. O resto da decisão depende de fatores que não foram registados, como as poupanças noutros bancos, as taxas de juro ou a disponibilidade do cliente. Mais neurónios ou mais camadas não criam informação que não está nas entradas. O salto da AUC com \texttt{duration} confirma-o: com a mesma rede, bastou juntar informação para o resultado mudar.
+
+\subsection{Porque é que no CTG as Redes Ganham?}
+
+No CTG, a rede larga com Adam chega a 0.868, contra 0.824 da regressão logística, e as suas 30 \textit{runs} ficaram todas acima deste valor, tal como as da rede larga com GD. A exceção é a rede profunda com BFGS, em que só 14 em 30 o ultrapassam. O ganho está sobretudo nos suspeitos, com o F1 a passar de 0.697 para 0.781; nos normais quase não muda (0.961 para 0.970).
+
+A razão está na forma das classes. Os suspeitos não ficam ``a meio'' entre normais e patológicos: a mediana da média do histograma é 135 nos normais, 146 nos suspeitos e 107 nos patológicos, e a de ALTV é 0, 27 e 0. O que os distingue é a combinação de várias medidas, e a regressão logística só separa classes com fronteiras lineares. A camada escondida permite fronteiras curvas. Além disso, as entradas medem diretamente o sinal que os médicos usaram para classificar, por isso a informação necessária está lá.
+
+O erro que resta também se explica. Dos 27 patológicos do teste, 22 são reconhecidos na maioria das \textit{runs}. Os 5 que falham têm, em mediana, DP igual a 0 e ALTV de 71: não mostram as desacelerações prolongadas típicas e parecem-se com os suspeitos, que é onde a rede os coloca (16\% dos patológicos, contra 4\% classificados como normais).
+
+\subsection{Largura e Profundidade}
+
+\textbf{A rede larga foi a melhor} porque a sua camada tem 100 neurónios para combinar as entradas, em vez de 10. É também a mais estável com GD e Adam (desvio de 0.010 e 0.009 no CTG, contra 0.019 e 0.015 na rede A). Uma explicação provável é que a saída soma muitos neurónios, e o azar na inicialização de alguns é compensado pelos restantes; com 10, cada um pesa mais. No CTG o ganho compensa os 9~s por treino. No Bank não: só aparece com o BFGS (0.616), que demora 630~s por treino.
+
+\textbf{A rede profunda não ajudou}, apesar de ter mais parâmetros do que a referência. A primeira camada comprime logo as 47 ou 21 entradas em 10 valores, e o que se perde aí não é recuperado pelas nove camadas seguintes. A profundidade ajuda quando há uma hierarquia de padrões, como em imagens; aqui as entradas já são medidas resumidas. Não se trata de gradientes a desaparecer no início: a norma por camada varia pouco (0.225 na primeira e 0.076 na última, no Bank), porque a inicialização de Glorot foi feita para manter a escala entre camadas. Nenhuma \textit{run} divergiu nem colapsou totalmente para uma classe.
+
+É, no entanto, a mais sensível ao \textit{learning rate} do Adam. No CTG, ao passar $\eta$ de 0.00316 para 0.0316, a mediana da perda sobe de 0.226 para 0.479; na rede larga quase não muda (0.239 e 0.243). Cada passo altera as dez camadas ao mesmo tempo, e as alterações multiplicam-se ao longo da rede.
+
+\subsection{Algoritmos}
+
+\textbf{O Adam chega primeiro ao melhor modelo no Bank} (mediana de 9 a 14 épocas, contra 22 a 73 do GD). Muitas colunas \textit{one-hot} raramente estão ativas e recebem gradientes pequenos. O GD usa o mesmo passo para todos os pesos e demora a aprendê-las, enquanto o Adam ajusta o passo de cada peso à escala do seu gradiente.
+
+\textbf{O BFGS é rápido em redes pequenas e muito lento na larga.} Na rede A do CTG chega ao melhor modelo em 0.08~s, porque usa a curvatura da função e dá passos melhores. Mas guarda a matriz $H$, com $p^2$ entradas, e atualiza-a em cada iteração. No Bank, cada avaliação custa 15~ms com $p=491$, 66~ms com $p=1481$ e 1413~ms com $p=4901$: de A para B, $p$ aumenta 10 vezes e o tempo 94, perto das 100 esperadas. Os tempos foram medidos com 6 treinos em paralelo.
+
+\textbf{No CTG, o BFGS tem o pior macro-F1 médio nas três redes}, embora baixe muito a perda de treino. Não testámos a causa, mas uma explicação provável é a falta de ruído: com \textit{mini-batches}, cada passo usa uma amostra diferente, o que dificulta decorar o treino; o BFGS usa sempre os dados todos e ajusta-se mais depressa às suas particularidades.
+
+\textbf{Por segundo, a ordem muda.} No Bank o Adam é também o primeiro a chegar ao melhor modelo em tempo (Tabela~\ref{tab:treino}). No CTG depende da rede: na A ganha o BFGS, porque com 253 parâmetros atualizar $H$ é barato; na larga é o GD, porque cada época custa quase o mesmo que no Adam e a perda atinge o mínimo mais cedo; na profunda, GD e Adam ficam praticamente empatados (1.51 e 1.55~s), porque atingem o mínimo na mesma época mediana.
+
+\textbf{Sensibilidade à inicialização.} O Adam tem o menor desvio-padrão do macro-F1 em cinco das seis redes (0.009 a 0.020) e o BFGS o maior em quatro (até 0.031). Uma explicação provável é que o BFGS, sem o ruído dos \textit{mini-batches}, segue sempre para o mínimo mais próximo do ponto de partida, por isso o resultado depende mais desse ponto. No Bank, a dispersão vem também de haver só 78 ``yes'' no teste: poucos clientes a mais ou a menos mudam logo o F1.
+
+\subsection{Número de Épocas}
+
+A perda e o macro-F1 de validação quase nunca escolhem a mesma época (em nenhuma das 270 \textit{runs} do Bank e só em 13 das 270 do CTG), e o melhor macro-F1 aparece mais tarde: na rede A com GD, época 63 contra 22. Isto acontece porque medem coisas diferentes. O F1 só vê se a probabilidade passa de 0.5. No ponto de menor perda, a rede é prudente e dá aos ``yes'' uma probabilidade média de apenas 0.23. Ao continuar a treinar fica mais confiante, mais ``yes'' passam de 0.5 e o F1 sobe, mas os erros também ficam mais confiantes e a perda piora.
+
+Como guardamos o modelo de menor perda de validação, o \textit{overfitting} posterior não estraga o resultado, só gasta tempo.
+
+\subsection{Porque é que a Accuracy Engana?}
+
+Com 88.5\% de ``no'', acertar nesta classe chega para ter uma \textit{accuracy} alta. A \textit{run} 21 da rede C com BFGS acertou nos 600 ``no'' mas só encontrou 1 dos 78 ``yes'': tem \textit{accuracy} 0.886, acima do classificador maioritário, e macro-F1 0.483. O macro-F1 denuncia o problema porque dá o mesmo peso às duas classes. O F1 ponderado não o faz, porque pesa cada classe pelo seu tamanho.
+
+O F1 micro é sempre igual à \textit{accuracy}. Como cada observação tem uma só classe, cada erro é um falso positivo para uma classe e um falso negativo para outra; os totais são iguais e, com eles, a precisão, o \textit{recall} e o F1. No Bank, a \textit{average precision} é mais informativa do que a ROC, porque esta usa a taxa de falsos positivos, que parece baixa quando há muitos negativos~\cite{saito2015}.
+
+\subsection{Pesos das Classes e Limiar}
+
+\textbf{Porque é que o \textit{recall} dos ``yes'' é tão baixo sem correção?} Porque só 11.5\% dos clientes aderem. A rede aprende essa frequência (probabilidade média prevista de 0.11) e quase nunca tem motivos para passar de 0.5. O problema está menos na rede do que no limiar.
+
+\textbf{Porque é que os pesos sobem o \textit{recall} e baixam a precisão?} Cada ``yes'' passa a contar cerca de 7.7 vezes mais do que um ``no'', como se as classes tivessem o mesmo tamanho, e a probabilidade média prevista sobe para 0.41. O \textit{recall} passa de 0.14--0.16 para 0.57--0.58, mas, como há muito mais ``no'', mesmo uma pequena fração mal classificada ultrapassa os ``yes'' certos, e a precisão cai para 0.22. A \textit{accuracy} desce para 0.71--0.72.
+
+Confirmámos esta explicação: sem pesos, mas com o limiar em 0.115 (a frequência dos ``yes''), a rede larga tem \textit{recall} 0.56 e precisão 0.23, quase o mesmo que com pesos (0.57 e 0.22). Os pesos mudam o ponto de decisão e não a capacidade de separar as classes; a AUC até desce um pouco (0.719 para 0.709). Por isso, depois de escolher o limiar na validação, os pesos deixam de ajudar. O limiar, sozinho, dá o melhor macro-F1 (0.638 a 0.655). O mesmo acontece na regressão logística (0.611 para 0.657), o que mostra que o ganho vem do ponto de decisão e não da rede.
+
+No CTG, os pesos reduzem os patológicos classificados como normais de 3.6\% para 0.4\% na rede larga, e a \textit{accuracy} só desce de 0.933 para 0.922. O preço é menor do que no Bank porque as classes estão bem separadas: ao mover a fronteira, poucos casos mudam de lado.
+
+\textbf{Ponto de operação.} No banco depende dos custos: se as chamadas forem baratas compensam os pesos, que encontram mais de metade dos interessados; se forem caras, é melhor o limiar da validação, com precisão perto de 0.45. Na monitorização fetal, um falso alarme leva a mais um exame, mas um patológico não detetado pode custar uma vida, por isso escolheríamos a rede larga com pesos.
+
+\subsection{Em que Diferem os Dois Problemas?}
+
+O Bank é binário, mistura variáveis numéricas e categóricas (47 entradas, a maioria colunas de 0 e 1) e só 11.5\% dos casos são da classe rara. O CTG tem três classes, 21 medidas contínuas e um desequilíbrio parecido nos patológicos (8.3\%). O desequilíbrio, por si só, não explica a diferença: a classe patológica é mais rara do que a dos ``yes'' e mesmo assim tem F1 de 0.852, contra 0.258 (rede larga com Adam). A explicação mais provável é o ruído: dois clientes com os mesmos dados podem decidir de forma diferente, enquanto o estado do feto se reflete no sinal medido. Por isso, face à classe maioritária, o macro-F1 sobe de 0.291 para 0.868 no CTG, mas só de 0.469 para 0.616 no Bank; face à regressão logística, o ganho é de 0.044 no CTG e de 0.005 no Bank.
+
+\subsection{Limitações e Melhorias}
+
+Os resultados do CTG podem ser otimistas, porque 98\% das observações de teste vêm de gravações já vistas: a rede pode reconhecer a gravação em vez do estado fetal. Uma divisão por gravação resolveria isto. As classes raras têm poucos casos no teste, e um único patológico vale 3.7 pontos percentuais de \textit{recall}. Como melhorias, propomos ainda \textit{early stopping} e regularização, para reduzir o \textit{overfitting}; L-BFGS, que não guarda $H$ completa; e, no Bank, procurar novas variáveis em vez de redes maiores.
+
+%=====================================================================
+\section{Conclusão}
+\label{sec:conclusao}
+%=====================================================================
+
+A rede larga foi a melhor nos dois problemas, mas o ganho só é claro no CTG (macro-F1 de 0.868 com Adam). A diferença entre os dois casos está nos dados: no CTG as entradas medem o próprio fenómeno e as classes separam-se por combinações de variáveis, que a rede consegue aprender; no Bank há um só sinal forte antes da chamada, o sucesso na campanha anterior, e um modelo linear já o aproveita. A rede profunda não compensou, porque começa por comprimir as entradas em 10 valores. O Adam foi o mais equilibrado entre tempo e desempenho, e o custo do BFGS, que cresce com $p^2$, torna-o pouco prático na rede larga.
+
+A principal lição é que, com classes desequilibradas, a métrica e o limiar pesam mais do que a rede. As probabilidades de uma classe rara são naturalmente baixas, e o limiar 0.5 não lhes serve: ajustá-lo melhorou mais o macro-F1 do Bank do que mudar de arquitetura ou de algoritmo.
+
+Na conversão de MATLAB para Python, os pontos que exigiram mais cuidado foram os índices a começar em 0, a diferença entre \texttt{*} e \texttt{@}, as dimensões dos \textit{arrays} e o facto de um \textit{slice} ser uma vista e não uma cópia, o que obriga a usar \texttt{.copy()} ao guardar os melhores parâmetros. A verificação do gradiente e a comparação das métricas com o scikit-learn deram-nos confiança de que a conversão estava correta.
+
+\begin{thebibliography}{9}
+\bibitem{moro2014}
+S.~Moro, P.~Cortez, and P.~Rita, ``A data-driven approach to predict the success of bank telemarketing,'' \textit{Decision Support Systems}, vol.~62, pp.~22--31, 2014.
+
+\bibitem{uci_bank}
+S.~Moro, P.~Rita, and P.~Cortez, ``Bank Marketing,'' UCI Machine Learning Repository. [Online]. Available: \url{https://archive.ics.uci.edu/dataset/222/bank+marketing}
+
+\bibitem{ayres2000}
+D.~Ayres-de-Campos, J.~Bernardes, A.~Garrido, J.~Marques-de-S\'a, and L.~Pereira-Leite, ``SisPorto 2.0: A program for automated analysis of cardiotocograms,'' \textit{J. Maternal-Fetal Medicine}, vol.~9, no.~5, pp.~311--318, 2000.
+
+\bibitem{uci_ctg}
+D.~Campos and J.~Bernardes, ``Cardiotocography,'' UCI Machine Learning Repository. [Online]. Available: \url{https://archive.ics.uci.edu/dataset/193/cardiotocography}
+
+\bibitem{figo2015}
+D.~Ayres-de-Campos, C.~Y.~Spong, and E.~Chandraharan, ``FIGO consensus guidelines on intrapartum fetal monitoring: Cardiotocography,'' \textit{Int. J. Gynecology \& Obstetrics}, vol.~131, no.~1, pp.~13--24, 2015.
+
+\bibitem{glorot2010}
+X.~Glorot and Y.~Bengio, ``Understanding the difficulty of training deep feedforward neural networks,'' in \textit{Proc. 13th Int. Conf. Artificial Intelligence and Statistics (AISTATS)}, 2010, pp.~249--256.
+
+\bibitem{kingma2015}
+D.~P.~Kingma and J.~Ba, ``Adam: A method for stochastic optimization,'' in \textit{Proc. Int. Conf. Learning Representations (ICLR)}, 2015.
+
+\bibitem{nocedal2006}
+J.~Nocedal and S.~J.~Wright, \textit{Numerical Optimization}, 2nd~ed. New York: Springer, 2006.
+
+\bibitem{saito2015}
+T.~Saito and M.~Rehmsmeier, ``The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets,'' \textit{PLoS ONE}, vol.~10, no.~3, e0118432, 2015.
+\end{thebibliography}
+
+\end{document}
